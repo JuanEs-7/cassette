@@ -1,0 +1,89 @@
+name: Build Personal iOS IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      strip_widgets:
+        description: 'Remove Widget extension from IPA (saves 1 App ID on free SideStore accounts)'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-ipa:
+    name: Build Unsigned iOS IPA
+    runs-on: macos-26
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select newest Xcode
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          NEWEST_XCODE=$(ls -d /Applications/Xcode_26*.app /Applications/Xcode_27*.app /Applications/Xcode.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$NEWEST_XCODE" ]; then
+            sudo xcode-select -s "$NEWEST_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+          swift --version
+
+      - name: Cache Swift packages
+        uses: actions/cache@v4
+        with:
+          path: .spm
+          key: spm-ios-${{ runner.os }}-${{ hashFiles('**/Package.resolved') }}
+          restore-keys: spm-ios-${{ runner.os }}-
+
+      - name: Archive unsigned iOS app
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project Cassette.xcodeproj \
+            -scheme Cassette \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -clonedSourcePackagesDirPath .spm \
+            -archivePath "$RUNNER_TEMP/Cassette-iOS.xcarchive" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            archive 2>&1 | tee archive.log
+
+      - name: Check first-party warnings
+        run: .github/scripts/check-warnings.sh archive.log --warn-only
+
+      - name: Verify compiled localizations
+        run: .github/scripts/verify-i18n.py "$RUNNER_TEMP/Cassette-iOS.xcarchive/Products/Applications/Cassette.app"
+
+      - name: Package unsigned IPA for SideStore / AltStore
+        env:
+          STRIP_WIDGETS: ${{ inputs.strip_widgets || false }}
+        run: |
+          APP_SRC="$RUNNER_TEMP/Cassette-iOS.xcarchive/Products/Applications/Cassette.app"
+          OUT_DIR="$RUNNER_TEMP/ipa-out"
+          mkdir -p "$OUT_DIR" "$RUNNER_TEMP/Payload"
+          cp -R "$APP_SRC" "$RUNNER_TEMP/Payload/"
+
+          if [ "$STRIP_WIDGETS" = "true" ]; then
+            echo "Stripping Widget extension (.appex) to reduce free Apple ID App ID usage..."
+            rm -rf "$RUNNER_TEMP/Payload/Cassette.app/PlugIns"
+          fi
+
+          cd "$RUNNER_TEMP"
+          zip -qry "$OUT_DIR/Cassette-Personal.ipa" Payload
+          rm -rf Payload
+          ls -lh "$OUT_DIR/Cassette-Personal.ipa"
+
+      - name: Upload Cassette-Personal.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Cassette-Personal-IPA
+          path: ${{ runner.temp }}/ipa-out/Cassette-Personal.ipa
+          retention-days: 30
