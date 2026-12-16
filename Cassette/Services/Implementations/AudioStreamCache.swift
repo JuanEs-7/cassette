@@ -230,6 +230,8 @@ actor AudioStreamCache: AudioStreamCacheProtocol {
             let context = ModelContext(modelContainer)
             let lyrics = (try? context.fetch(FetchDescriptor<CachedLyrics>())) ?? []
             lyrics.forEach { context.delete($0) }
+            let translatedLyrics = (try? context.fetch(FetchDescriptor<CachedTranslatedLyrics>())) ?? []
+            translatedLyrics.forEach { context.delete($0) }
             do {
                 try context.save()
             } catch {
@@ -267,6 +269,8 @@ actor AudioStreamCache: AudioStreamCacheProtocol {
             let context = ModelContext(modelContainer)
             let lyrics = (try? context.fetch(FetchDescriptor<CachedLyrics>())) ?? []
             lyrics.filter { $0.serverId == serverId }.forEach { context.delete($0) }
+            let translatedLyrics = (try? context.fetch(FetchDescriptor<CachedTranslatedLyrics>())) ?? []
+            translatedLyrics.filter { $0.serverId == serverId }.forEach { context.delete($0) }
             do {
                 try context.save()
             } catch {

@@ -55,10 +55,12 @@ private func makeViewModel(
     songId: String = "song-1",
     serverId: UUID = UUID(),
     lyrics: LyricsList? = nil,
-    resumeDelay: Duration = .milliseconds(1)
+    resumeDelay: Duration = .milliseconds(1),
+    targetLanguageIdentifier: String = "es",
+    translationEnabled: Bool = false
 ) throws -> (LyricsViewModel, MockPlayerService) {
     let container = try ModelContainer(
-        for: Schema([CachedLyrics.self]),
+        for: Schema([CachedLyrics.self, CachedTranslatedLyrics.self]),
         configurations: ModelConfiguration(isStoredInMemoryOnly: true)
     )
 
@@ -80,7 +82,9 @@ private func makeViewModel(
         lyricsService: service,
         playerService: playerService,
         playerState: playerState,
-        resumeDelay: resumeDelay
+        resumeDelay: resumeDelay,
+        targetLanguageIdentifier: targetLanguageIdentifier,
+        translationEnabled: translationEnabled
     )
     return (vm, playerService)
 }
@@ -338,5 +342,96 @@ struct LyricsViewModelLoadTests {
         await vm.load()
         // applyCurrentLanguage with no structuredLyrics → .empty
         #expect(vm.state == .empty)
+    }
+}
+
+// MARK: - Translation
+
+@Suite("LyricsViewModel — translation")
+@MainActor
+struct LyricsViewModelTranslationTests {
+
+    @Test func toggleTranslation_sameLanguage_setsSameLanguageState() async throws {
+        let spanish = LyricsList(structuredLyrics: [
+            StructuredLyrics(lang: "es", synced: true, line: [Line(value: "Hola mundo", start: 0)])
+        ])
+        let (vm, _) = try makeViewModel(
+            lyrics: spanish,
+            targetLanguageIdentifier: "es",
+            translationEnabled: false
+        )
+        await vm.load()
+
+        vm.toggleTranslation()
+        await vm.translationPrepTask?.value
+
+        #expect(vm.translationState == .sameLanguage)
+        #expect(vm.translatedLines == nil)
+    }
+
+    @Test func toggleTranslation_triggersOnDeviceRequestWhenUncached() async throws {
+        let (vm, _) = try makeViewModel(
+            lyrics: syncedList(),
+            targetLanguageIdentifier: "es",
+            translationEnabled: false
+        )
+        await vm.load()
+
+        vm.toggleTranslation()
+        await vm.translationPrepTask?.value
+
+        #expect(vm.translationState == .translating)
+        #expect(vm.translationRequestId != nil)
+    }
+
+    @Test func applyOnDeviceTranslation_persistsOfflineAndDisplaysBilingual() async throws {
+        let id = UUID()
+        let container = try ModelContainer(
+            for: Schema([CachedLyrics.self, CachedTranslatedLyrics.self]),
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+        )
+        let list = syncedList()
+        let data = try JSONEncoder().encode(list)
+        let ctx = ModelContext(container)
+        ctx.insert(CachedLyrics(songId: "song-1", serverId: id, jsonPayload: data))
+        try ctx.save()
+
+        let service = LyricsService(serverService: MockLyricsServerService(), modelContainer: container)
+        let playerService = MockPlayerService()
+        let playerState = PlayerState()
+
+        let vm1 = LyricsViewModel(
+            songId: "song-1",
+            serverId: id,
+            lyricsService: service,
+            playerService: playerService,
+            playerState: playerState,
+            resumeDelay: .milliseconds(1),
+            targetLanguageIdentifier: "es",
+            translationEnabled: true
+        )
+        await vm1.load()
+        await vm1.translationPrepTask?.value
+        #expect(vm1.translationState == .translating)
+
+        let translated = ["Línea 0", "Línea 1", "Línea 2"]
+        await vm1.applyOnDeviceTranslation(translated, expectedSongId: "song-1")
+        #expect(vm1.translatedLines == translated)
+
+        // Second ViewModel instance (simulating relaunch offline) hits SwiftData cache immediately
+        let vm2 = LyricsViewModel(
+            songId: "song-1",
+            serverId: id,
+            lyricsService: service,
+            playerService: playerService,
+            playerState: playerState,
+            resumeDelay: .milliseconds(1),
+            targetLanguageIdentifier: "es",
+            translationEnabled: true
+        )
+        await vm2.load()
+        await vm2.translationPrepTask?.value
+        #expect(vm2.translationState == .translated(translated))
+        #expect(vm2.translationRequestId == nil)
     }
 }

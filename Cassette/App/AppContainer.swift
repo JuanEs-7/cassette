@@ -187,6 +187,7 @@ extension ModelContainer {
             PlaybackSession.self, // kept for schema-mismatch migration safety; see session() below
             PlaybackEvent.self,
             CachedLyrics.self,
+            CachedTranslatedLyrics.self,
             SearchHistoryEntry.self,
             PlaylistCoverChoice.self
         ])

@@ -35,7 +35,7 @@ final class MockLyricsServerService: ServerServiceProtocol {
 @MainActor
 private func makeService() throws -> (LyricsService, ModelContainer) {
     let container = try ModelContainer(
-        for: Schema([CachedLyrics.self]),
+        for: Schema([CachedLyrics.self, CachedTranslatedLyrics.self]),
         configurations: ModelConfiguration(isStoredInMemoryOnly: true)
     )
     let mock = MockLyricsServerService()
@@ -139,5 +139,96 @@ struct LyricsCacheTests {
         // fetchLyrics should return from cache; MockLyricsServerService throws on makeSwiftSonicClient
         let result = try await service.fetchLyrics(forSongId: songId, serverId: serverId)
         #expect(result == list)
+    }
+}
+
+// MARK: - Translation Cache & Server Bilingual Matching
+
+@Suite("LyricsService — translation")
+@MainActor
+struct LyricsTranslationServiceTests {
+
+    @Test func persistAndReadCachedTranslation_roundTrip() async throws {
+        let (service, _) = try makeService()
+        let serverId = UUID()
+        let lines = ["Hola mundo", "Buenas noches"]
+
+        await service.persistTranslation(
+            lines,
+            forSongId: "song-1",
+            serverId: serverId,
+            sourceLanguage: "en",
+            targetLanguage: "es"
+        )
+
+        let cached = await service.cachedTranslation(
+            forSongId: "song-1",
+            serverId: serverId,
+            sourceLanguage: "en",
+            targetLanguage: "es",
+            expectedLineCount: 2
+        )
+        #expect(cached == lines)
+    }
+
+    @Test func cachedTranslation_lineCountMismatch_returnsNil() async throws {
+        let (service, _) = try makeService()
+        let serverId = UUID()
+
+        await service.persistTranslation(
+            ["Hola"],
+            forSongId: "song-1",
+            serverId: serverId,
+            sourceLanguage: "en",
+            targetLanguage: "es"
+        )
+
+        let cached = await service.cachedTranslation(
+            forSongId: "song-1",
+            serverId: serverId,
+            sourceLanguage: "en",
+            targetLanguage: "es",
+            expectedLineCount: 3
+        )
+        #expect(cached == nil)
+    }
+
+    @Test func serverTranslationLines_reusesMatchingSecondLanguageTrack() throws {
+        let (service, _) = try makeService()
+        let english = StructuredLyrics(
+            lang: "en",
+            synced: true,
+            line: [Line(value: "Hello", start: 0), Line(value: "World", start: 1000)]
+        )
+        let spanish = StructuredLyrics(
+            lang: "es",
+            synced: true,
+            line: [Line(value: "Hola", start: 0), Line(value: "Mundo", start: 1000)]
+        )
+        let list = LyricsList(structuredLyrics: [english, spanish])
+
+        let translated = service.serverTranslationLines(
+            from: list,
+            primary: english,
+            targetLanguageCode: "es-ES"
+        )
+        #expect(translated == ["Hola", "Mundo"])
+    }
+
+    @Test func serverTranslationLines_sameLanguageAsPrimary_returnsNil() throws {
+        let (service, _) = try makeService()
+        let spanish = StructuredLyrics(
+            lang: "es",
+            synced: true,
+            line: [Line(value: "Hola", start: 0)]
+        )
+        let list = LyricsList(structuredLyrics: [spanish])
+
+        let translated = service.serverTranslationLines(
+            from: list,
+            primary: spanish,
+            targetLanguageCode: "es"
+        )
+        #expect(translated == nil)
     }
 }
